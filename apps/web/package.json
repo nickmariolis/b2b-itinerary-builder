@@ -13,6 +13,7 @@
   "dependencies": {
     "@b2b/db": "^0.1.0",
     "@b2b/pricing": "*",
+    "@b2b/providers": "^0.1.0",
     "@react-pdf/renderer": "^3.4.5",
     "next": "^14.2.35",
     "react": "^18.3.1",

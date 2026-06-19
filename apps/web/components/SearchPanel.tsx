@@ -3,10 +3,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AddContext } from '@/lib/builder-types';
 import { ITEM_TYPE_LABEL } from '@/lib/builder-types';
-import { searchOffers, type SearchOffer } from '@/lib/search-stub';
 import { formatMoney } from '@/lib/format';
 
 type Status = 'loading' | 'results' | 'empty' | 'error';
+
+interface ApiOffer {
+  ref: { provider: string; token: string };
+  title: string;
+  subtitle?: string;
+  netMinor: number;
+  currency: string;
+}
 
 export interface PickedOffer {
   title: string;
@@ -27,16 +34,21 @@ export function SearchPanel({
 }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<Status>('loading');
-  const [offers, setOffers] = useState<SearchOffer[]>([]);
+  const [offers, setOffers] = useState<ApiOffer[]>([]);
   const label = ITEM_TYPE_LABEL[ctx.type];
 
   const run = useCallback(
     async (q: string) => {
       setStatus('loading');
       try {
-        const res = await searchOffers(ctx.type, q);
-        setOffers(res);
-        setStatus(res.length === 0 ? 'empty' : 'results');
+        const res = await fetch(`/api/search?type=${ctx.type}&q=${encodeURIComponent(q)}`);
+        if (!res.ok) {
+          setStatus('error');
+          return;
+        }
+        const data = (await res.json()) as { offers: ApiOffer[] };
+        setOffers(data.offers);
+        setStatus(data.offers.length === 0 ? 'empty' : 'results');
       } catch {
         setStatus('error');
       }
@@ -102,7 +114,7 @@ export function SearchPanel({
         {status === 'results' &&
           offers.map((o) => (
             <button
-              key={o.id}
+              key={o.ref.token}
               onClick={() => onPick({ title: o.title, subtitle: o.subtitle, netMinor: o.netMinor })}
               style={offerCard}
             >
