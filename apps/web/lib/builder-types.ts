@@ -22,3 +22,6 @@ export const ITEM_TYPE_LABEL: Record<ItemType, string> = {
   accommodation: 'Stay',
   activity: 'Activity',
 };
+
+/** sessionStorage key for handing a built proposal to the dev preview route. */
+export const PROPOSAL_PREVIEW_KEY = 'b2b:proposal-preview';

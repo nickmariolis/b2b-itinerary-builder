@@ -2,7 +2,9 @@
 
 import { useMemo, useState } from 'react';
 import { priceItinerary, type MarkupRule, type PricedItem } from '@b2b/pricing';
+import { buildProposal } from '@b2b/proposal';
 import type { AddContext, BuilderItem } from '@/lib/builder-types';
+import { PROPOSAL_PREVIEW_KEY } from '@/lib/builder-types';
 import { DayCanvas } from './DayCanvas';
 import { SearchPanel, type PickedOffer } from './SearchPanel';
 import { TotalsRail } from './TotalsRail';
@@ -61,6 +63,20 @@ export function Builder() {
     ]);
   };
 
+  const handlePreview = () => {
+    const proposal = buildProposal({
+      meta: {
+        title: 'Greek Islands itinerary',
+        summary: `${PARTY.adults} adults · ${dayCount} days`,
+        branding: { agencyName: 'Demo DMC', accentColor: '#2a9d8f', logoText: 'DEMO DMC' },
+      },
+      pricing: result,
+      items: items.map(({ id, dayIndex, type, title, subtitle }) => ({ id, dayIndex, type, title, subtitle })),
+    });
+    sessionStorage.setItem(PROPOSAL_PREVIEW_KEY, JSON.stringify(proposal));
+    window.open('/proposal/preview', '_blank');
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100dvh' }}>
       <header
@@ -78,10 +94,27 @@ export function Builder() {
             {PARTY.adults} adults · {dayCount} days · {CURRENCY}
           </div>
         </div>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--muted)', cursor: 'pointer' }}>
-          <input type="checkbox" checked={showMargin} onChange={(e) => setShowMargin(e.target.checked)} />
-          Margin view
-        </label>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--muted)', cursor: 'pointer' }}>
+            <input type="checkbox" checked={showMargin} onChange={(e) => setShowMargin(e.target.checked)} />
+            Margin view
+          </label>
+          <button
+            onClick={handlePreview}
+            disabled={items.length === 0}
+            style={{
+              background: items.length === 0 ? '#2a3550' : 'var(--accent)',
+              color: '#fff',
+              border: 'none',
+              borderRadius: 8,
+              padding: '8px 14px',
+              fontWeight: 600,
+              cursor: items.length === 0 ? 'not-allowed' : 'pointer',
+            }}
+          >
+            Preview proposal
+          </button>
+        </div>
       </header>
 
       <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: ctx ? '1fr 360px' : '1fr' }}>
