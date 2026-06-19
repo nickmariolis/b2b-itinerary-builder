@@ -102,6 +102,64 @@ describe('priceItinerary — deterministic tie-break', () => {
   });
 });
 
+describe('priceItinerary — deterministic tie-break (full ordering)', () => {
+  it('orders scrambled createdAt ascending under equal priority', () => {
+    const rules: MarkupRule[] = [
+      { id: 'x', scope: 'global', kind: 'flat', value: 1, priority: 1, createdAt: '2026-03-01T00:00:00Z' },
+      { id: 'y', scope: 'global', kind: 'flat', value: 1, priority: 1, createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'z', scope: 'global', kind: 'flat', value: 1, priority: 1, createdAt: '2026-02-01T00:00:00Z' },
+    ];
+    const res = priceItinerary(input({ items: [transportItem], markupRules: rules }));
+    expect(res.items[0]!.appliedRules.map((r) => r.ruleId)).toEqual(['y', 'z', 'x']);
+  });
+
+  it('falls back to id ascending when priority and createdAt tie', () => {
+    const rules: MarkupRule[] = [
+      { id: 'c', scope: 'global', kind: 'flat', value: 1, priority: 1, createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'a', scope: 'global', kind: 'flat', value: 1, priority: 1, createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'b', scope: 'global', kind: 'flat', value: 1, priority: 1, createdAt: '2026-01-01T00:00:00Z' },
+    ];
+    const res = priceItinerary(input({ items: [transportItem], markupRules: rules }));
+    expect(res.items[0]!.appliedRules.map((r) => r.ruleId)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('is stable when two rules share every sort key', () => {
+    const dup: MarkupRule = { id: 'same', scope: 'global', kind: 'flat', value: 100, priority: 1, createdAt: '2026-01-01T00:00:00Z' };
+    const res = priceItinerary(input({ items: [transportItem], markupRules: [dup, { ...dup }] }));
+    expect(res.items[0]!.appliedRules).toHaveLength(2);
+    expect(res.items[0]!.sell).toEqual(eur(10200));
+  });
+});
+
+describe('priceItinerary — condition match applies the rule', () => {
+  it('applies when itemTypeIn includes the item type', () => {
+    const rule: MarkupRule = {
+      id: 'r1', scope: 'global', kind: 'percent', value: 1000, priority: 1,
+      createdAt: '2026-01-01T00:00:00Z', conditions: { v: 1, itemTypeIn: ['transport'] },
+    };
+    const res = priceItinerary(input({ items: [transportItem], markupRules: [rule] }));
+    expect(res.items[0]!.status).toBe('PRICED');
+    expect(res.items[0]!.sell).toEqual(eur(11000));
+  });
+});
+
+describe('priceItinerary — input guards', () => {
+  it('throws on a non-integer flat markup value', () => {
+    const rule: MarkupRule = { id: 'r1', scope: 'global', kind: 'flat', value: 100.5, priority: 1, createdAt: '2026-01-01T00:00:00Z' };
+    expect(() => priceItinerary(input({ items: [transportItem], markupRules: [rule] }))).toThrow(PricingError);
+  });
+
+  it('throws on a non-integer locked sell', () => {
+    const locked: ItineraryItemInput = { ...transportItem, priceLock: { sell: { amount: 9000.5, currency: 'EUR' } } };
+    expect(() => priceItinerary(input({ items: [locked] }))).toThrow(PricingError);
+  });
+
+  it('throws on a price-lock currency mismatch', () => {
+    const locked: ItineraryItemInput = { ...transportItem, priceLock: { sell: { amount: 9000, currency: 'USD' } } };
+    expect(() => priceItinerary(input({ items: [locked] }))).toThrow(PricingError);
+  });
+});
+
 describe('priceItinerary — D2 composition modes', () => {
   const stacked: MarkupRule[] = [
     { id: 'r1', scope: 'global', kind: 'percent', value: 1000, priority: 1, createdAt: '2026-01-01T00:00:00Z' },
@@ -140,6 +198,16 @@ describe('priceItinerary — rounding', () => {
     const rule: MarkupRule = { id: 'r1', scope: 'global', kind: 'percent', value: 1200, priority: 1, createdAt: '2026-01-01T00:00:00Z' };
     const res = priceItinerary(input({ items: [item], markupRules: [rule] }));
     expect(res.items[0]!.sell).toEqual(eur(1182));
+  });
+
+  it('honors a per-currency HALF_EVEN override', () => {
+    // net 10, 25% = 2.5 -> sell 12.5 -> HALF_EVEN -> 12 (vs HALF_UP -> 13)
+    const item: ItineraryItemInput = { id: 'i1', type: 'transport', netCost: eur(10) };
+    const rule: MarkupRule = { id: 'r1', scope: 'global', kind: 'percent', value: 2500, priority: 1, createdAt: '2026-01-01T00:00:00Z' };
+    const even = priceItinerary(input({ items: [item], markupRules: [rule], rounding: { EUR: 'HALF_EVEN' } }));
+    expect(even.items[0]!.sell).toEqual(eur(12));
+    const up = priceItinerary(input({ items: [item], markupRules: [rule] }));
+    expect(up.items[0]!.sell).toEqual(eur(13));
   });
 });
 

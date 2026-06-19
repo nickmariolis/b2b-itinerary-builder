@@ -53,6 +53,19 @@ describe('roundMicroToMinor() HALF_UP', () => {
   });
 });
 
+describe('toMicro()', () => {
+  it('rejects non-integer minor units', () => {
+    expect(() => toMicro(10.5)).toThrow(PricingError);
+  });
+});
+
+describe('roundMicroToMinor() guards', () => {
+  it('throws when the rounded amount exceeds the safe integer range', () => {
+    const huge = BigInt('9007199254740993') * 1_000_000n; // > Number.MAX_SAFE_INTEGER
+    expect(() => roundMicroToMinor(huge, 'HALF_UP')).toThrow(PricingError);
+  });
+});
+
 describe('roundMicroToMinor() HALF_EVEN', () => {
   it('rounds .5 to even (down to 12)', () => {
     expect(roundMicroToMinor(minorToMicro(12, 500_000), 'HALF_EVEN')).toBe(12);
