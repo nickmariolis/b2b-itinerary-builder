@@ -1,6 +1,6 @@
 import pg from 'pg';
 import { runMigrations } from './migrate';
-import type { Db, Executor, QueryResult } from './types';
+import type { Db, Executor, LoginUser, QueryResult } from './types';
 
 /** Structural shape of a PGlite instance — kept structural so PGlite stays a
  *  test-only (dev) dependency and never ships in the production bundle. */
@@ -58,6 +58,29 @@ async function readPublicProposal(conn: Conn, tokenHash: string): Promise<unknow
   }
 }
 
+interface AuthUserRow {
+  id: string;
+  tenant_id: string;
+  role: 'admin' | 'agent';
+  email: string;
+  password_hash: string | null;
+}
+
+async function readAuthUser(conn: Conn, email: string): Promise<LoginUser | null> {
+  await conn.exec('BEGIN');
+  try {
+    await conn.exec('SET LOCAL ROLE app_authenticated');
+    const { rows } = await conn.query<AuthUserRow>('SELECT * FROM auth_find_user($1)', [email]);
+    await conn.exec('COMMIT');
+    const r = rows[0];
+    if (!r) return null;
+    return { id: r.id, tenantId: r.tenant_id, role: r.role, email: r.email, passwordHash: r.password_hash };
+  } catch (err) {
+    await conn.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 abstract class BaseDb implements Db {
   protected abstract acquire(): Promise<Conn>;
   abstract close(): Promise<void>;
@@ -93,6 +116,15 @@ abstract class BaseDb implements Db {
     const conn = await this.acquire();
     try {
       return await readPublicProposal(conn, tokenHash);
+    } finally {
+      await conn.release();
+    }
+  }
+
+  async findUserForLogin(email: string): Promise<LoginUser | null> {
+    const conn = await this.acquire();
+    try {
+      return await readAuthUser(conn, email);
     } finally {
       await conn.release();
     }

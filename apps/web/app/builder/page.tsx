@@ -1,7 +1,11 @@
 import { Builder } from '@/components/Builder';
+import { requireSession } from '@/server/auth';
 
-// The builder is an interactive workspace (PLAN.md C1: day-canvas + contextual
-// search panel + persistent totals), so it renders a client component.
+// Auth-gated workspace. requireSession redirects to /login when there is no
+// valid session; the builder gets the user's email for display + the save flow.
+export const dynamic = 'force-dynamic';
+
 export default function BuilderPage() {
-  return <Builder />;
+  const session = requireSession();
+  return <Builder userEmail={session.email} />;
 }

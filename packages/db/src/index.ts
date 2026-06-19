@@ -1,6 +1,7 @@
 export { createPgDb, createPgliteDb, type PgliteLike } from './client';
 export { generateToken, hashToken } from './token';
 export { createTenant } from './repositories/tenants';
+export { createUser } from './repositories/users';
 export {
   createItinerary,
   listItineraries,
@@ -22,4 +23,7 @@ export {
   type ItineraryWithItems,
   type NewProposal,
   type CreatedProposal,
+  type AppUserRole,
+  type NewUser,
+  type LoginUser,
 } from './types';

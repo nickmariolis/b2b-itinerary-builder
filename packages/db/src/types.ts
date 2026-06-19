@@ -16,7 +16,26 @@ export interface Db {
   withAdmin<T>(fn: (x: Executor) => Promise<T>): Promise<T>;
   /** Public, auth-free proposal lookup by token hash. Returns the leak-free payload or null. */
   getPublicProposal(tokenHash: string): Promise<unknown | null>;
+  /** Cross-tenant login lookup (via SECURITY DEFINER fn). Returns the user or null. */
+  findUserForLogin(email: string): Promise<LoginUser | null>;
   close(): Promise<void>;
+}
+
+export type AppUserRole = 'admin' | 'agent';
+
+export interface NewUser {
+  tenantId: string;
+  email: string;
+  role: AppUserRole;
+  passwordHash: string;
+}
+
+export interface LoginUser {
+  id: string;
+  tenantId: string;
+  role: AppUserRole;
+  email: string;
+  passwordHash: string | null;
 }
 
 export interface Party {

@@ -23,11 +23,14 @@ let counter = 0;
 const nextId = () =>
   typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `item-${++counter}`;
 
-export function Builder() {
+export function Builder({ userEmail }: { userEmail: string }) {
   const [items, setItems] = useState<BuilderItem[]>([]);
   const [dayCount, setDayCount] = useState(3);
   const [ctx, setCtx] = useState<AddContext | null>(null);
   const [showMargin, setShowMargin] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [savedUrl, setSavedUrl] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Auto re-pricing (PLAN H2): the total is always current, no recompute button.
   const result = useMemo(
@@ -77,6 +80,40 @@ export function Builder() {
     window.open('/proposal/preview', '_blank');
   };
 
+  // Persist the itinerary + a published proposal. The server resolves the tenant
+  // from the session — the client never sends a tenant id.
+  const handleSave = async () => {
+    setSaving(true);
+    setSaveError(null);
+    setSavedUrl(null);
+    try {
+      const res = await fetch('/api/proposals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: `Itinerary (${dayCount} days)`,
+          items: items.map((i) => ({
+            dayIndex: i.dayIndex,
+            type: i.type,
+            title: i.title,
+            subtitle: i.subtitle,
+            netCostAmount: i.netCost.amount,
+          })),
+        }),
+      });
+      const data = (await res.json()) as { url?: string; error?: string };
+      if (!res.ok) {
+        setSaveError(data.error ?? 'Save failed');
+        return;
+      }
+      setSavedUrl(data.url ?? null);
+    } catch {
+      setSaveError('Save failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100dvh' }}>
       <header
@@ -91,7 +128,7 @@ export function Builder() {
         <div>
           <div style={{ fontWeight: 700 }}>Itinerary builder</div>
           <div style={{ fontSize: 13, color: 'var(--muted)' }}>
-            {PARTY.adults} adults · {dayCount} days · {CURRENCY}
+            {userEmail} · {dayCount} days · {CURRENCY} · <a href="/api/logout" style={{ color: 'var(--accent)' }}>Log out</a>
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
@@ -99,23 +136,38 @@ export function Builder() {
             <input type="checkbox" checked={showMargin} onChange={(e) => setShowMargin(e.target.checked)} />
             Margin view
           </label>
-          <button
-            onClick={handlePreview}
-            disabled={items.length === 0}
-            style={{
-              background: items.length === 0 ? '#2a3550' : 'var(--accent)',
-              color: '#fff',
-              border: 'none',
-              borderRadius: 8,
-              padding: '8px 14px',
-              fontWeight: 600,
-              cursor: items.length === 0 ? 'not-allowed' : 'pointer',
-            }}
-          >
-            Preview proposal
+          <button onClick={handlePreview} disabled={items.length === 0} style={btn(items.length === 0, false)}>
+            Preview
+          </button>
+          <button onClick={handleSave} disabled={items.length === 0 || saving} style={btn(items.length === 0 || saving, true)}>
+            {saving ? 'Saving…' : 'Save & publish'}
           </button>
         </div>
       </header>
+
+      {(savedUrl || saveError) && (
+        <div
+          style={{
+            padding: '10px 24px',
+            fontSize: 13,
+            background: saveError ? '#3a1820' : '#12302a',
+            color: saveError ? '#ff8aa0' : '#7ee0c0',
+            borderBottom: '1px solid var(--line)',
+          }}
+        >
+          {saveError ? (
+            saveError
+          ) : (
+            <>
+              Published:{' '}
+              <a href={savedUrl!} target="_blank" rel="noreferrer" style={{ color: 'inherit', fontWeight: 700 }}>
+                {savedUrl}
+              </a>{' '}
+              — share this link with the client.
+            </>
+          )}
+        </div>
+      )}
 
       <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: ctx ? '1fr 360px' : '1fr' }}>
         <DayCanvas
@@ -136,4 +188,16 @@ export function Builder() {
       <TotalsRail result={result} showMargin={showMargin} />
     </div>
   );
+}
+
+function btn(disabled: boolean, primary: boolean): React.CSSProperties {
+  return {
+    background: disabled ? '#2a3550' : primary ? 'var(--accent)' : 'transparent',
+    color: disabled ? 'var(--muted)' : primary ? '#fff' : 'var(--accent)',
+    border: primary ? 'none' : '1px solid var(--line)',
+    borderRadius: 8,
+    padding: '8px 14px',
+    fontWeight: 600,
+    cursor: disabled ? 'not-allowed' : 'pointer',
+  };
 }
