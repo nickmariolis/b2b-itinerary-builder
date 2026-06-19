@@ -23,6 +23,12 @@ npm run build        # build all workspaces
 
 Target a single workspace with `-w`, e.g. `npm test -w @b2b/pricing`.
 
+## CI
+
+`.github/workflows/ci.yml` runs `npm ci` → build → typecheck → test on every push
+and PR (Node 20). No database service is needed — `@b2b/db` tests run against
+in-process PGlite.
+
 ## Status
 
 - `@b2b/pricing` (M1) — done: 100% coverage, deterministic markup composition.
