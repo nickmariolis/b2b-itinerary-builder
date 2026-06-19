@@ -1,14 +1,9 @@
+import Link from 'next/link';
 import type { Money } from '@b2b/pricing';
 import { quote } from '@/server/services/pricing-service';
+import { formatMoney as fmt } from '@/lib/format';
 
 const eur = (amount: number): Money => ({ amount, currency: 'EUR' });
-
-function fmt(m: Money | null): string {
-  if (m === null) return '—';
-  return new Intl.NumberFormat('en-IE', { style: 'currency', currency: m.currency }).format(
-    m.amount / 100,
-  );
-}
 
 // Server Component: renders a sample priced itinerary straight from the service
 // layer (no client JS). Proves the topology: page -> service -> @b2b/pricing.
@@ -32,6 +27,15 @@ export default function Home() {
       <p style={{ color: 'var(--muted)', marginTop: 8 }}>
         Next.js 14 skeleton. Sample quote computed server-side via{' '}
         <code>@b2b/pricing</code> (M1).
+      </p>
+
+      <p style={{ marginTop: 16 }}>
+        <Link
+          href="/builder"
+          style={{ display: 'inline-block', background: 'var(--accent)', color: '#fff', padding: '10px 16px', borderRadius: 8, textDecoration: 'none', fontWeight: 600 }}
+        >
+          Open the itinerary builder →
+        </Link>
       </p>
 
       <section
