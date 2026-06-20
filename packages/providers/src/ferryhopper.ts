@@ -499,6 +499,45 @@ export class FeryhopperTransportProvider implements TransportProvider {
   // TODO(Phase 2): pollBookingStatus(bookingCode, maxAttempts?): Promise<'SUCCESSFUL'|'FAILED'|'UNKNOWN'>
   // TODO(Phase 2): estimateRefund(bookingCode): Promise<{refundAmountCents: number} | null>
   // TODO(Phase 2): cancelBooking(bookingCode): Promise<FeryhopperCancellationResult>
+
+  // ── Phase 2: Ticket / Boarding document retrieval ──────────────────────────
+  //
+  // After POST /booking the carrier issues tickets. Issuance can be:
+  //
+  //   A) Immediate — response includes boardingMethod.url + identifiers (PDF/page ready).
+  //
+  //   B) Delayed (30s–3min) — response returns boardingMethod.url only (no identifiers yet).
+  //      Platform must poll the URL until document is available.
+  //
+  // Polling strategy for boardingMethod.url:
+  //   - GET boardingMethod.url
+  //   - If 404 / empty → retry with exponential backoff, max 5 attempts
+  //   - If circuit OPEN → fast fail (do NOT poll; surface URL to user for manual retrieval)
+  //   - If still failing after 5 attempts → keep polling in background; surface pending state
+  //
+  // Boarding document types (driven by boardingMethod.key from /search response):
+  //
+  //   BOARDING_METHOD_BOARDING_PASS          → Ferryhopper-hosted PDF/QR code
+  //                                            GET boardingPassUrl → fetch PDF/QR from Ferryhopper
+  //
+  //   ETICKET / PRINTED_ETICKET             → Redirect to carrier's external check-in URL
+  //                                            boardingMethod.url = check-in page URL
+  //                                            Carrier returns boarding pass (varies per operator)
+  //
+  //   BOARDING_METHOD_BOARDING_PASS_KIOSK   → Physical pickup at port/kiosk
+  //                                            No document to fetch; show port instructions to user
+  //
+  //   ID_BOARDING                            → Show government ID at port; no document needed
+  //
+  //   EMAIL_BASED                            → Carrier emails ticket directly to passenger
+  //                                            Poll URL until delivery confirmed
+  //
+  // NOTE: boardingMethod.key is already captured in the /search response (segmentSchema above).
+  // Store it in the booking record so the correct retrieval path can be selected post-confirm.
+  //
+  // TODO(Phase 2): fetchBoardingDocument(bookingCode, boardingMethodKey, boardingUrl):
+  //                  Promise<{type: 'pdf'|'url'|'none'; data: string | null}>
+  // TODO(Phase 2): pollUntilDocumentReady(url, maxAttempts?: number): Promise<Buffer | null>
 }
 
 /**
