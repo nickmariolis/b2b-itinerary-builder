@@ -8,3 +8,8 @@ export {
   type MockOptions,
   type ResilienceOptions,
 } from './mock';
+export {
+  FeryhopperTransportProvider,
+  createFeryhopperProvider,
+  type FeryhopperConfig,
+} from './ferryhopper';

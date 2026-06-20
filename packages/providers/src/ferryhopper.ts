@@ -1,0 +1,477 @@
+/**
+ * FeryhopperTransportProvider
+ *
+ * Implements TransportProvider against the Ferryhopper API (FerryhAPI).
+ *
+ * Auth:      x-api-key header — one key per DMC (shared across tenants).
+ * Base URL:  FERRYHOPPER_BASE_URL env var, e.g. https://api.ferryhopper.com/v1
+ *
+ * Design decisions (M1):
+ * - One Offer per bookingSolution returned by POST /search.
+ * - Net price = sum of cheapest-available accommodation across all segments,
+ *   multiplied by the number of passengers (after applying age-based discounts).
+ * - The OfferRef.token is a base64url-encoded JSON blob with enough info to
+ *   re-run the search and locate the same solution for revalidation.
+ *   Ferryhopper has no "get single offer" endpoint in v1.
+ * - validUntil is set to 15 minutes from now (short-lived live prices).
+ * - Booking/cancellation: Phase 2 (stubs with TODO comments).
+ */
+
+import { z } from 'zod';
+import {
+  type Offer,
+  type OfferRef,
+  ProviderError,
+  type Revalidation,
+  type TransportProvider,
+  type TransportQuery,
+} from './types';
+import { normalizeOffer } from './validate';
+
+// ── Zod schema for the /search response ──────────────────────────────────────
+
+const portSchema = z.object({
+  code: z.string(),
+  countryCode: z.string(),
+  name: z.string(),
+  countryName: z.string(),
+});
+
+const companySchema = z.object({
+  code: z.string(),
+  name: z.string(),
+  iconURL: z.string().optional(),
+});
+
+const accommodationSchema = z.object({
+  type: z.string(),
+  capacity: z.number().int(),
+  description: z.string(),
+  availability: z.number().int(),
+  expectedPrice: z.object({
+    currency: z.string(),
+    totalPriceInCents: z.number().int(),
+  }),
+  refundType: z.string(),
+});
+
+const discountRateSchema = z.object({
+  discountPercentage: z.number(),
+  minAge: z.number(),
+  maxAge: z.number(),
+});
+
+const segmentSchema = z.object({
+  departurePort: portSchema,
+  arrivalPort: portSchema,
+  departureDateTime: z.string(),
+  arrivalDateTime: z.string(),
+  ownerCompany: companySchema,
+  marketingCompany: companySchema,
+  vessel: z.object({ vesselID: z.string(), name: z.string() }),
+  boardingMethod: z.object({
+    description: z.string(),
+    key: z.string(),
+    name: z.string(),
+  }),
+  accommodations: z.array(accommodationSchema),
+  discountRates: z.array(discountRateSchema),
+});
+
+const tripSchema = z.object({
+  segments: z.array(segmentSchema),
+  type: z.enum(['DIRECT', 'PROVIDER_INDIRECT', 'INDIRECT']),
+});
+
+const bookingSolutionSchema = z.object({
+  requiredPassengerDetails: z.record(z.boolean()),
+  requiredVehicleDetails: z.record(z.boolean()),
+  trips: z.array(tripSchema),
+  vehicles: z.array(z.unknown()),
+});
+
+const searchResponseSchema = z.object({
+  bookingSolutions: z.array(bookingSolutionSchema),
+});
+
+type BookingSolution = z.infer<typeof bookingSolutionSchema>;
+type Segment = z.infer<typeof segmentSchema>;
+
+// ── Token encoding ────────────────────────────────────────────────────────────
+
+interface FeryhopperTokenPayload {
+  departurePortCode: string;
+  arrivalPortCode: string;
+  departureDate: string;
+  passengers: Array<{ ref: string; age: number; sex?: string | null }>;
+  /** Index into bookingSolutions array (for stable re-identification). */
+  solutionIndex: number;
+  /** Cheapest accommodation type selected per segment (for revalidation match). */
+  selectedAccommodations: string[];
+  /** Cached net price in cents at time of search. */
+  netCents: number;
+  currency: string;
+}
+
+function encodeToken(payload: FeryhopperTokenPayload): string {
+  return Buffer.from(JSON.stringify(payload)).toString('base64url');
+}
+
+function decodeToken(token: string): FeryhopperTokenPayload | null {
+  try {
+    return JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as FeryhopperTokenPayload;
+  } catch {
+    return null;
+  }
+}
+
+// ── Price calculation helpers ─────────────────────────────────────────────────
+
+/**
+ * Find the discount percentage applicable to a passenger age from a segment's
+ * discountRates array. Returns 0 if no discount applies.
+ */
+function discountForAge(discountRates: Segment['discountRates'], age: number): number {
+  for (const rate of discountRates) {
+    if (age >= rate.minAge && age <= rate.maxAge) {
+      return rate.discountPercentage;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Cheapest available accommodation for a segment. Returns null if no
+ * accommodation has availability > 0.
+ */
+function cheapestAccommodation(
+  segment: Segment,
+): { type: string; pricePerPax: number; currency: string } | null {
+  const available = segment.accommodations.filter((a) => a.availability > 0);
+  if (available.length === 0) return null;
+  const cheapest = available.reduce((min, a) =>
+    a.expectedPrice.totalPriceInCents < min.expectedPrice.totalPriceInCents ? a : min,
+  );
+  return {
+    type: cheapest.type,
+    pricePerPax: cheapest.expectedPrice.totalPriceInCents,
+    currency: cheapest.expectedPrice.currency,
+  };
+}
+
+/**
+ * Total net price for a booking solution across all segments and passengers.
+ *
+ * Per-pax price for a segment = cheapest accommodation price × (1 − discount%).
+ * We sum across all segments; currency is assumed to be the same for all.
+ */
+function computeNet(
+  solution: BookingSolution,
+  passengers: FeryhopperTokenPayload['passengers'],
+): { netCents: number; currency: string; selectedAccommodations: string[] } | null {
+  let totalCents = 0;
+  let currency = 'EUR';
+  const selectedAccommodations: string[] = [];
+
+  for (const trip of solution.trips) {
+    for (const segment of trip.segments) {
+      const cheapest = cheapestAccommodation(segment);
+      if (!cheapest) return null; // segment has no availability → skip solution
+
+      selectedAccommodations.push(cheapest.type);
+      currency = cheapest.currency;
+
+      for (const pax of passengers) {
+        const discount = discountForAge(segment.discountRates, pax.age);
+        const paxPrice = Math.round(cheapest.pricePerPax * (1 - discount / 100));
+        totalCents += paxPrice;
+      }
+    }
+  }
+
+  return { netCents: totalCents, currency, selectedAccommodations };
+}
+
+// ── Offer builder ─────────────────────────────────────────────────────────────
+
+function buildTitle(solution: BookingSolution): string {
+  // e.g. "Piraeus → Naxos · Blue Star Ferry · DIRECT"
+  const firstSeg = solution.trips[0]?.segments[0];
+  if (!firstSeg) return 'Ferry';
+
+  const origin = firstSeg.departurePort.name;
+  const lastTrip = solution.trips[solution.trips.length - 1];
+  const lastSegArr = lastTrip?.segments ?? [];
+  const lastSeg = lastSegArr[lastSegArr.length - 1] ?? firstSeg;
+  const dest = lastSeg.arrivalPort.name;
+  const company = firstSeg.ownerCompany.name;
+
+  const depTime = firstSeg.departureDateTime.slice(11, 16); // HH:MM
+  const type = solution.trips[0]?.type ?? 'DIRECT';
+  const label = type === 'DIRECT' ? 'Direct' : 'Via connection';
+
+  return `${origin} → ${dest} · ${company} ${depTime} · ${label}`;
+}
+
+function buildSubtitle(solution: BookingSolution): string {
+  const firstSeg = solution.trips[0]?.segments[0];
+  if (!firstSeg) return '';
+
+  const lastTrip = solution.trips[solution.trips.length - 1];
+  const lastSegArr = lastTrip?.segments ?? [];
+  const lastSeg = lastSegArr[lastSegArr.length - 1] ?? firstSeg;
+
+  const dep = new Date(firstSeg.departureDateTime);
+  const arr = new Date(lastSeg.arrivalDateTime);
+  const durationMs = arr.getTime() - dep.getTime();
+  const hours = Math.floor(durationMs / 3_600_000);
+  const mins = Math.floor((durationMs % 3_600_000) / 60_000);
+  const vessel = firstSeg.vessel.name;
+
+  return `${vessel} · ${hours}h${mins > 0 ? `${mins.toString().padStart(2, '0')}` : '00'}`;
+}
+
+function solutionToOffer(
+  solution: BookingSolution,
+  solutionIndex: number,
+  searchParams: Omit<FeryhopperTokenPayload, 'solutionIndex' | 'selectedAccommodations' | 'netCents' | 'currency'>,
+): Offer | null {
+  const net = computeNet(solution, searchParams.passengers);
+  if (!net) return null; // unavailable
+
+  const payload: FeryhopperTokenPayload = {
+    ...searchParams,
+    solutionIndex,
+    selectedAccommodations: net.selectedAccommodations,
+    netCents: net.netCents,
+    currency: net.currency,
+  };
+
+  // validUntil: 15 minutes from now (live ferry prices are short-lived)
+  const validUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+  const raw = {
+    provider: 'ferryhopper',
+    token: encodeToken(payload),
+    type: 'transport' as const,
+    title: buildTitle(solution),
+    subtitle: buildSubtitle(solution),
+    net: { amount: net.netCents, currency: net.currency },
+    base: { amount: net.netCents, currency: net.currency },
+    validUntil,
+  };
+
+  return normalizeOffer(raw);
+}
+
+// ── Provider class ────────────────────────────────────────────────────────────
+
+export interface FeryhopperConfig {
+  apiKey: string;
+  baseUrl?: string;
+  /** Language for localised names (default: 'en'). */
+  language?: string;
+}
+
+export class FeryhopperTransportProvider implements TransportProvider {
+  readonly name = 'ferryhopper';
+
+  private readonly apiKey: string;
+  private readonly baseUrl: string;
+  private readonly language: string;
+
+  constructor(config: FeryhopperConfig) {
+    if (!config.apiKey) throw new Error('FeryhopperTransportProvider: apiKey is required');
+    this.apiKey = config.apiKey;
+    this.baseUrl = (config.baseUrl ?? process.env['FERRYHOPPER_BASE_URL'] ?? 'https://api.ferryhopper.com/v1').replace(/\/$/, '');
+    this.language = config.language ?? 'en';
+  }
+
+  // ── HTTP helper ─────────────────────────────────────────────────────────────
+
+  private async post<T>(path: string, body: unknown): Promise<T> {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': this.apiKey,
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new ProviderError(
+        'provider_error',
+        `Ferryhopper ${path} → HTTP ${res.status}: ${text.slice(0, 200)}`,
+      );
+    }
+
+    return res.json() as Promise<T>;
+  }
+
+  // ── search ──────────────────────────────────────────────────────────────────
+
+  async search(query: TransportQuery): Promise<Offer[]> {
+    if (!query.origin || !query.destination || !query.date) {
+      // Not enough to call Ferryhopper — return empty rather than throw
+      return [];
+    }
+
+    // Build a passengers array from the Pax structure.
+    // If no pax info, default to 1 adult (age 30).
+    const pax = query.pax;
+    const passengers: FeryhopperTokenPayload['passengers'] = [];
+    let ref = 1;
+
+    const adults = pax?.adults ?? 1;
+    const children = pax?.children ?? 0;
+    const infants = pax?.infants ?? 0;
+    const childAges = pax?.childAges ?? [];
+
+    for (let i = 0; i < adults; i++) {
+      passengers.push({ ref: `pax${ref++}`, age: 30 });
+    }
+    for (let i = 0; i < children; i++) {
+      passengers.push({ ref: `pax${ref++}`, age: childAges[i] ?? 8 });
+    }
+    for (let i = 0; i < infants; i++) {
+      passengers.push({ ref: `pax${ref++}`, age: 0 });
+    }
+
+    const requestBody = {
+      passengers,
+      language: this.language,
+      departurePortCode: query.origin,
+      arrivalPortCode: query.destination,
+      departureDate: query.date,
+    };
+
+    let raw: unknown;
+    try {
+      raw = await this.post('/search', requestBody);
+    } catch (err) {
+      if (err instanceof ProviderError) throw err;
+      throw new ProviderError('provider_error', String(err));
+    }
+
+    const parsed = searchResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ProviderError('invalid_response', parsed.error.message);
+    }
+
+    const searchParams = {
+      departurePortCode: query.origin,
+      arrivalPortCode: query.destination,
+      departureDate: query.date,
+      passengers,
+    };
+
+    const offers: Offer[] = [];
+    for (let i = 0; i < parsed.data.bookingSolutions.length; i++) {
+      const solution = parsed.data.bookingSolutions[i];
+      if (solution == null) continue;
+      const offer = solutionToOffer(solution, i, searchParams);
+      if (offer) offers.push(offer);
+    }
+
+    return offers;
+  }
+
+  // ── getOffer ────────────────────────────────────────────────────────────────
+
+  async getOffer(ref: OfferRef): Promise<Offer | null> {
+    const payload = decodeToken(ref.token);
+    if (!payload) return null;
+
+    // Re-run the search to get fresh data
+    const raw = await this.post('/search', {
+      passengers: payload.passengers,
+      language: this.language,
+      departurePortCode: payload.departurePortCode,
+      arrivalPortCode: payload.arrivalPortCode,
+      departureDate: payload.departureDate,
+    }).catch(() => null);
+
+    if (!raw) return null;
+
+    const parsed = searchResponseSchema.safeParse(raw);
+    if (!parsed.success) return null;
+
+    const solution = parsed.data.bookingSolutions[payload.solutionIndex];
+    if (solution == null) return null;
+
+    const searchParams = {
+      departurePortCode: payload.departurePortCode,
+      arrivalPortCode: payload.arrivalPortCode,
+      departureDate: payload.departureDate,
+      passengers: payload.passengers,
+    };
+
+    return solutionToOffer(solution, payload.solutionIndex, searchParams);
+  }
+
+  // ── revalidate ──────────────────────────────────────────────────────────────
+
+  async revalidate(ref: OfferRef): Promise<Revalidation> {
+    const payload = decodeToken(ref.token);
+    if (!payload) {
+      return { ref, available: false, net: null, validUntil: null, changed: false };
+    }
+
+    let raw: unknown;
+    try {
+      raw = await this.post('/search', {
+        passengers: payload.passengers,
+        language: this.language,
+        departurePortCode: payload.departurePortCode,
+        arrivalPortCode: payload.arrivalPortCode,
+        departureDate: payload.departureDate,
+      });
+    } catch {
+      return { ref, available: false, net: null, validUntil: null, changed: false };
+    }
+
+    const parsed = searchResponseSchema.safeParse(raw);
+    if (!parsed.success) {
+      return { ref, available: false, net: null, validUntil: null, changed: false };
+    }
+
+    const solution = parsed.data.bookingSolutions[payload.solutionIndex];
+    if (solution == null) {
+      return { ref, available: false, net: null, validUntil: null, changed: false };
+    }
+
+    const freshNet = computeNet(solution, payload.passengers);
+    if (!freshNet) {
+      return { ref, available: false, net: null, validUntil: null, changed: false };
+    }
+
+    const newNet = { amount: freshNet.netCents, currency: freshNet.currency };
+    const changed = freshNet.netCents !== payload.netCents;
+    const validUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+    return { ref, available: true, net: newNet, validUntil, changed };
+  }
+
+  // ── Phase 2 stubs ───────────────────────────────────────────────────────────
+  // TODO(Phase 2): implement book(ref, pax, idempotencyKey) → BookingResult
+  // TODO(Phase 2): implement cancel(bookingId, idempotencyKey) → CancellationResult
+  // These require Ferryhopper booking API endpoints (POST /bookings, DELETE /bookings/:id)
+  // which need separate API-level agreement and credentials.
+}
+
+/**
+ * Factory — reads FERRYHOPPER_API_KEY + FERRYHOPPER_BASE_URL from environment.
+ * Call this in server/providers.ts instead of instantiating directly.
+ */
+export function createFeryhopperProvider(overrides?: Partial<FeryhopperConfig>): FeryhopperTransportProvider {
+  const apiKey = overrides?.apiKey ?? process.env['FERRYHOPPER_API_KEY'] ?? '';
+  if (!apiKey) {
+    throw new Error(
+      'FERRYHOPPER_API_KEY environment variable is required to use FeryhopperTransportProvider',
+    );
+  }
+  return new FeryhopperTransportProvider({ apiKey, ...overrides });
+}
