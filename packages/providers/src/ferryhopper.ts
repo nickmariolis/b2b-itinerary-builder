@@ -470,29 +470,42 @@ export class FeryhopperTransportProvider implements TransportProvider {
   //
   //   POST /booking/confirm
   //     Body: { bookingCode }
-  //     Response: async — issues tickets; may timeout.
-  //     CRITICAL: if timeout → UNKNOWN state → idempotent retry with same bookingCode.
-  //     If still uncertain after retries → mark booking as UNKNOWN, trigger manual review.
+  //     On success: returns tokens (carrier ticket tokens, NOT the final PDF yet).
+  //     Response: async — carrier issues tickets separately after confirm returns.
+  //     CRITICAL: if timeout → UNKNOWN state → wait, then GET /booking to check status
+  //       BEFORE retrying confirm. Only retry confirm if status is still PENDING.
+  //       Idempotent retry uses same bookingCode.
+  //     If still uncertain after retries → mark booking UNKNOWN → skip confirm →
+  //       trigger manual review / ops notification.
   //     Circuit breaker: do NOT attempt confirm when circuit is OPEN.
   //
   //   GET /booking?bookingCode=...
-  //     Poll until status is SUCCESSFUL | FAILED (loop, max ~5 retries with backoff).
+  //     Poll until status is PENDING → SUCCESSFUL | FAILED.
+  //     Use after UNKNOWN confirm state to determine actual outcome before retry.
+  //     Also use as the delay step before getting boarding document.
   //
   //   POST /estimate-refund?bookingCode=...
   //     Optional pre-cancellation step to show refund amount to user.
-  //     May return 404 if endpoint not available for this booking.
+  //     May return 404 if endpoint not available for this booking; skip gracefully.
+  //     If circuit OPEN → skip estimate, proceed directly to cancel with no refund preview.
   //
-  //   POST /ante-cancellation?bookingCode=...   (or DELETE /booking/:bookingCode)
-  //     Cancel the booking. Response includes final refund result.
+  //   POST /ante-cancellation?bookingCode=...
+  //     Cancel the booking. Response includes refund result.
+  //     If UNKNOWN outcome (timeout) → retry cancellation (idempotent, same bookingCode).
+  //     If still uncertain after retries → mark as UNKNOWN → trigger MANUAL CANCELLATION
+  //       (ops must contact carrier directly). Circuit OPEN → fast fail → manual only.
   //
   // Implementation notes:
   //   - All booking calls must carry the same idempotencyKey (= bookingCode from step 1).
-  //   - Confirm is NOT idempotent by default — the idempotency is achieved by using the
-  //     bookingCode as the correlation key on retry, NOT by calling confirm multiple times
-  //     blindly. Always check GET /booking status before retrying confirm.
+  //   - Confirm flow: POST /booking → store bookingCode → POST /booking/confirm →
+  //       on UNKNOWN: GET /booking (poll) → retry confirm only if still PENDING.
+  //   - Cancellation flow: GET /estimate-refund (optional) → POST /ante-cancellation →
+  //       on UNKNOWN: retry ante-cancellation → if still UNKNOWN → manual ops flag.
   //   - Store bookingCode in the platform DB immediately after POST /booking succeeds so
   //     it survives server restarts (critical for orphan detection / manual recovery).
   //   - Exponential backoff: max 5 retries; delays ~1s, 2s, 4s, 8s, 16s.
+  //   - "Show ticket preparing" UI state: display when boarding doc not yet available
+  //     (delayed issuance path); poll in background, update UI when doc arrives.
   //
   // TODO(Phase 2): implement book(ref, pax, idempotencyKey): Promise<FeryhopperBookingResult>
   // TODO(Phase 2): implement confirmBooking(bookingCode): Promise<FeryhopperConfirmResult>
