@@ -455,11 +455,50 @@ export class FeryhopperTransportProvider implements TransportProvider {
     return { ref, available: true, net: newNet, validUntil, changed };
   }
 
-  // ── Phase 2 stubs ───────────────────────────────────────────────────────────
-  // TODO(Phase 2): implement book(ref, pax, idempotencyKey) → BookingResult
-  // TODO(Phase 2): implement cancel(bookingId, idempotencyKey) → CancellationResult
-  // These require Ferryhopper booking API endpoints (POST /bookings, DELETE /bookings/:id)
-  // which need separate API-level agreement and credentials.
+  // ── Phase 2: Booking flow ───────────────────────────────────────────────────
+  //
+  // Endpoints (from sequence diagram):
+  //
+  //   POST /booking/estimate-prices
+  //     Validate price & availability immediately before creating a booking.
+  //     Use instead of /search when a confirmed, seat-locked price is needed.
+  //
+  //   POST /booking
+  //     Body: { passengers, accommodations, ... }
+  //     Response: { bookingCode: string, status: 'PENDING' }
+  //     The bookingCode is the idempotency key for all subsequent operations.
+  //
+  //   POST /booking/confirm
+  //     Body: { bookingCode }
+  //     Response: async — issues tickets; may timeout.
+  //     CRITICAL: if timeout → UNKNOWN state → idempotent retry with same bookingCode.
+  //     If still uncertain after retries → mark booking as UNKNOWN, trigger manual review.
+  //     Circuit breaker: do NOT attempt confirm when circuit is OPEN.
+  //
+  //   GET /booking?bookingCode=...
+  //     Poll until status is SUCCESSFUL | FAILED (loop, max ~5 retries with backoff).
+  //
+  //   POST /estimate-refund?bookingCode=...
+  //     Optional pre-cancellation step to show refund amount to user.
+  //     May return 404 if endpoint not available for this booking.
+  //
+  //   POST /ante-cancellation?bookingCode=...   (or DELETE /booking/:bookingCode)
+  //     Cancel the booking. Response includes final refund result.
+  //
+  // Implementation notes:
+  //   - All booking calls must carry the same idempotencyKey (= bookingCode from step 1).
+  //   - Confirm is NOT idempotent by default — the idempotency is achieved by using the
+  //     bookingCode as the correlation key on retry, NOT by calling confirm multiple times
+  //     blindly. Always check GET /booking status before retrying confirm.
+  //   - Store bookingCode in the platform DB immediately after POST /booking succeeds so
+  //     it survives server restarts (critical for orphan detection / manual recovery).
+  //   - Exponential backoff: max 5 retries; delays ~1s, 2s, 4s, 8s, 16s.
+  //
+  // TODO(Phase 2): implement book(ref, pax, idempotencyKey): Promise<FeryhopperBookingResult>
+  // TODO(Phase 2): implement confirmBooking(bookingCode): Promise<FeryhopperConfirmResult>
+  // TODO(Phase 2): pollBookingStatus(bookingCode, maxAttempts?): Promise<'SUCCESSFUL'|'FAILED'|'UNKNOWN'>
+  // TODO(Phase 2): estimateRefund(bookingCode): Promise<{refundAmountCents: number} | null>
+  // TODO(Phase 2): cancelBooking(bookingCode): Promise<FeryhopperCancellationResult>
 }
 
 /**
