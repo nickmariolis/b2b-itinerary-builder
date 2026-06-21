@@ -33,10 +33,12 @@ export async function POST(req: Request) {
   const db = getDb();
   if (!db) return NextResponse.json({ error: 'Database not configured' }, { status: 503 });
 
-  const body = (await req.json()) as { title?: string; items?: SaveItem[] };
+  const body = (await req.json()) as { title?: string; dateFrom?: string; dateTo?: string; items?: SaveItem[] };
   const items = body.items ?? [];
   if (items.length === 0) return NextResponse.json({ error: 'Add at least one item first.' }, { status: 400 });
   const title = body.title?.trim() || 'Itinerary';
+  const dateFrom = body.dateFrom?.trim() || null;
+  const dateTo = body.dateTo?.trim() || null;
 
   const token = await db.withTenant(session.tenantId, async (x) => {
     const itineraryId = await createItinerary(x, {
@@ -44,6 +46,8 @@ export async function POST(req: Request) {
       title,
       currency: CURRENCY,
       party: PARTY,
+      dateFrom,
+      dateTo,
       items: items.map((i) => ({
         dayIndex: i.dayIndex,
         type: i.type,
