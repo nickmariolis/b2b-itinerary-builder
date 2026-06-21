@@ -1,10 +1,11 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { priceItinerary, type MarkupRule, type PricedItem } from '@b2b/pricing';
+import { priceItinerary, type MarkupRule, type Party, type PricedItem } from '@b2b/pricing';
 import { buildProposal } from '@b2b/proposal';
 import type { AddContext, BuilderItem } from '@/lib/builder-types';
 import { PROPOSAL_PREVIEW_KEY } from '@/lib/builder-types';
+import { addDays, slotDate, tomorrowIso } from '@/lib/dates';
 import { DayCanvas } from './DayCanvas';
 import { SearchPanel, type PickedOffer } from './SearchPanel';
 import { TotalsRail } from './TotalsRail';
@@ -17,7 +18,7 @@ const DEMO_RULES: MarkupRule[] = [
   { id: 'global-15', scope: 'global', kind: 'percent', value: 1500, priority: 1, createdAt: '2026-01-01T00:00:00Z' },
 ];
 
-const PARTY = { adults: 2, children: 0, infants: 0 };
+const PARTY: Party = { adults: 2, children: 0, infants: 0 };
 
 let counter = 0;
 const nextId = () =>
@@ -26,6 +27,7 @@ const nextId = () =>
 export function Builder({ userEmail }: { userEmail: string }) {
   const [items, setItems] = useState<BuilderItem[]>([]);
   const [dayCount, setDayCount] = useState(3);
+  const [startDate, setStartDate] = useState(() => tomorrowIso());
   const [ctx, setCtx] = useState<AddContext | null>(null);
   const [showMargin, setShowMargin] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -92,6 +94,8 @@ export function Builder({ userEmail }: { userEmail: string }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: `Itinerary (${dayCount} days)`,
+          dateFrom: startDate,
+          dateTo: addDays(startDate, Math.max(0, dayCount - 1)),
           items: items.map((i) => ({
             dayIndex: i.dayIndex,
             type: i.type,
@@ -132,6 +136,15 @@ export function Builder({ userEmail }: { userEmail: string }) {
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--muted)' }}>
+            Start date
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              style={{ background: '#0e1426', border: '1px solid var(--line)', borderRadius: 8, color: 'var(--text)', padding: '6px 8px', fontSize: 13 }}
+            />
+          </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--muted)', cursor: 'pointer' }}>
             <input type="checkbox" checked={showMargin} onChange={(e) => setShowMargin(e.target.checked)} />
             Margin view
@@ -181,7 +194,14 @@ export function Builder({ userEmail }: { userEmail: string }) {
           onAddDay={() => setDayCount((d) => d + 1)}
         />
         {ctx && (
-          <SearchPanel ctx={ctx} currency={CURRENCY} onPick={handlePick} onClose={() => setCtx(null)} />
+          <SearchPanel
+            ctx={ctx}
+            currency={CURRENCY}
+            party={PARTY}
+            slotDate={slotDate(startDate, ctx.dayIndex)}
+            onPick={handlePick}
+            onClose={() => setCtx(null)}
+          />
         )}
       </div>
 

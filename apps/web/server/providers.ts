@@ -5,8 +5,10 @@ import {
   withResilience,
   type ItemType,
   type Offer,
+  type Pax,
   type Providers,
 } from '@b2b/providers';
+import { portByCode } from '@/lib/ports';
 
 let cached: Providers | undefined;
 
@@ -36,14 +38,41 @@ function providers(): Providers {
   return cached;
 }
 
-export async function searchInventory(type: ItemType, text: string): Promise<Offer[]> {
+/** Normalized search input. Transport uses the structured fields; the others
+ *  only use `text` (free-text). */
+export interface SearchQuery {
+  text?: string;
+  origin?: string;
+  destination?: string;
+  date?: string;
+  pax?: Pax;
+}
+
+export async function searchInventory(type: ItemType, query: SearchQuery): Promise<Offer[]> {
   const p = providers();
   switch (type) {
-    case 'transport':
-      return p.transport.search({ text });
+    case 'transport': {
+      // The dev mock filters offers by `text` against the offer title (which
+      // contains port names), so map the destination CODE → name to keep dev
+      // search useful. Strip any parenthetical qualifier ("Santorini (Thira)"
+      // → "Santorini") so the substring match still hits mock titles. The real
+      // Ferryhopper adapter ignores `text` and uses the structured fields, so
+      // this is harmless in production.
+      const destName = query.destination
+        ? portByCode(query.destination)?.name.replace(/\s*\(.*\)\s*/g, '').trim()
+        : undefined;
+      const text = query.text ?? destName ?? '';
+      return p.transport.search({
+        origin: query.origin,
+        destination: query.destination,
+        date: query.date,
+        pax: query.pax,
+        text,
+      });
+    }
     case 'accommodation':
-      return p.accommodation.search({ text });
+      return p.accommodation.search({ text: query.text });
     case 'activity':
-      return p.activity.search({ text });
+      return p.activity.search({ text: query.text });
   }
 }
